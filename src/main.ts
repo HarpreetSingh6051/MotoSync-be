@@ -25,14 +25,16 @@ async function bootstrap() {
 
   app.setGlobalPrefix(apiPrefix);
   setupRiderAuthDocs(app);
+  app.enableCors({
+    origin: corsOrigin,
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-MotoSync-Client"],
+  });
   app.use(requestLogging);
   app.useGlobalFilters(new ApiExceptionFilter());
   app.use(helmet());
   app.use(compression());
-  app.enableCors({
-    origin: corsOrigin,
-    credentials: true,
-  });
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

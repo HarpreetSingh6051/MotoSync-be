@@ -273,8 +273,7 @@ export class RiderProfileController {
         select
           r.id,
           r.status,
-          r.start_time as "startTime",
-          r.end_time as "endTime"
+          r.start_time as "startTime"
         from public.rides r
         left join public.ride_participants rp
           on rp.ride_id = r.id and rp.user_id = ${userId}::uuid

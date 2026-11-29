@@ -36,6 +36,7 @@ import { NotificationsModule } from "./modules/notifications/notifications.modul
     RiderAuthModule,
     LiveModule,
     HealthModule,
+    ProfileModule,
     UsersModule,
     RidesModule,
     ClubsModule,
@@ -46,7 +47,6 @@ import { NotificationsModule } from "./modules/notifications/notifications.modul
     AdminModule,
     ReportsModule,
     ExpensesModule,
-    ProfileModule,
     NotificationsModule,
   ],
 })

@@ -24,16 +24,22 @@ async function bootstrapServer(): Promise<Express> {
     const config = app.get(ConfigService);
     app.setGlobalPrefix(config.get("API_PREFIX") || "api/v1");
     setupRiderAuthDocs(app);
-  app.use(requestLogging);
+    app.enableCors({
+      origin: (
+        config.get<string>("CORS_ORIGIN") ||
+        "http://localhost:5174,http://localhost:8081,https://motosync-rider.vercel.app"
+      )
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      credentials: true,
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization", "X-MotoSync-Client"],
+    });
+    app.use(requestLogging);
     app.useGlobalFilters(new ApiExceptionFilter());
     app.use(helmet());
     app.use(compression());
-    app.enableCors({
-      origin: (config.get<string>("CORS_ORIGIN") || "http://localhost:5174")
-        .split(",")
-        .map((value) => value.trim()),
-      credentials: true,
-    });
     app.useGlobalPipes(
       new ValidationPipe({
         whitelist: true,
