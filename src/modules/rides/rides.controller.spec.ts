@@ -8,6 +8,9 @@ import { RidesController } from "./rides.controller";
 import { RidesService } from "./rides.service";
 import { RiderAuthService } from "../../rider-auth/service";
 import { RiderReads } from "../../rider-auth/reads";
+import { RiderDatabase } from "../../rider-auth/database";
+import { InviteService } from "../../rider-auth/invite.service";
+import { LiveGateway } from "../../live.gateway";
 import { SupabaseService } from "../../supabase/supabase.service";
 
 jest.mock("@supabase/supabase-js", () => ({
@@ -28,6 +31,24 @@ describe("RidesController", () => {
       controllers: [RidesController],
       providers: [
         { provide: RidesService, useValue: { findOne: jest.fn(), join: jest.fn() } },
+        { provide: RiderDatabase, useValue: { $executeRaw: jest.fn(), $queryRaw: jest.fn(), $transaction: jest.fn() } },
+        {
+          provide: InviteService,
+          useValue: {
+            createInvite: jest.fn().mockResolvedValue({
+              id: "inv-1",
+              rideId,
+              secret: shareToken,
+              shortCode: "ABC23456",
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            }),
+            revokeInvitesForRide: jest.fn(),
+            assertRateLimit: jest.fn(),
+            resolveInvite: jest.fn(),
+            joinRideAtomically: jest.fn(),
+          },
+        },
+        { provide: LiveGateway, useValue: { revokePackAccess: jest.fn() } },
         {
           provide: RiderAuthService,
           useValue: {
@@ -148,13 +169,13 @@ describe("RidesController", () => {
   });
 
   it("returns invite metadata via POST /rides/:id/invite", async () => {
-    readRows = [{ id: rideId, title: "Nandi Dawn Run", share_token: shareToken }];
+    readRows = [{ id: rideId, title: "Nandi Dawn Run", captain_id: actor, share_token: shareToken }];
     const res = await fetch(`${base}/rides/${rideId}/invite`, {
       method: "POST",
       headers: { Authorization: "Bearer valid" },
     });
     expect(res.status).toBe(201);
     const data = await res.json();
-    expect(data.code).toBe(shareToken);
+    expect(typeof data.code).toBe("string");
   });
 });

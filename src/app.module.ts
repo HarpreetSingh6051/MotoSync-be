@@ -1,7 +1,7 @@
 import { RiderAuthModule } from "./rider-auth/module";
 import { AnnouncementsController } from "./announcements.controller";
 import { HomeController } from "./home.controller";
-import { LiveGateway } from "./live.gateway";
+import { LiveModule } from "./live.module";
 import { PacksController } from "./packs.controller";
 import { RiderController } from "./rider.controller";
 import { AuthController } from "./auth/auth.controller";
@@ -26,14 +26,16 @@ import { NotificationsModule } from "./modules/notifications/notifications.modul
 
 @Module({
   controllers: [AuthController, AnnouncementsController, HomeController, PacksController, RiderController],
-  providers: [{ provide: APP_GUARD, useClass: AdminGuard }, LiveGateway],
+  providers: [{ provide: APP_GUARD, useClass: AdminGuard }],
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: [".env.local", ".env"],
     }),
     SupabaseModule,
-    RiderAuthModule, HealthModule,
+    RiderAuthModule,
+    LiveModule,
+    HealthModule,
     UsersModule,
     RidesModule,
     ClubsModule,

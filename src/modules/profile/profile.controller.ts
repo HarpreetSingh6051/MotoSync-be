@@ -9,7 +9,9 @@ import {
   Param,
   Patch,
   Post,
+  UseGuards,
 } from "@nestjs/common";
+import { RegisteredRiderGuard } from "../../rider-auth/registered-rider.guard";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "crypto";
 import {
@@ -433,6 +435,7 @@ export class RiderProfileController {
     return { bikes };
   }
 
+  @UseGuards(RegisteredRiderGuard)
   @Post("garage/bikes")
   async addBike(
     @Headers("authorization") auth: string,
@@ -459,6 +462,7 @@ export class RiderProfileController {
     return { bike: nextBikes[nextBikes.length - 1], bikes: nextBikes };
   }
 
+  @UseGuards(RegisteredRiderGuard)
   @Patch("garage/bikes/:id")
   async updateBike(
     @Headers("authorization") auth: string,
@@ -486,6 +490,7 @@ export class RiderProfileController {
     return { bike: updated, bikes: nextBikes };
   }
 
+  @UseGuards(RegisteredRiderGuard)
   @Delete("garage/bikes/:id")
   async deleteBike(
     @Headers("authorization") auth: string,
@@ -505,6 +510,7 @@ export class RiderProfileController {
     return { bikes: filtered };
   }
 
+  @UseGuards(RegisteredRiderGuard)
   @Post("garage/bikes/:id/primary")
   async setPrimaryBike(
     @Headers("authorization") auth: string,

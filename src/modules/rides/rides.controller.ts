@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   ForbiddenException,
   Get,
@@ -11,6 +12,7 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { Type } from "class-transformer";
@@ -29,6 +31,10 @@ import {
 } from "class-validator";
 import { RiderAuthService } from "../../rider-auth/service";
 import { RiderReads } from "../../rider-auth/reads";
+import { RiderDatabase } from "../../rider-auth/database";
+import { RegisteredRiderGuard } from "../../rider-auth/registered-rider.guard";
+import { InviteService } from "../../rider-auth/invite.service";
+import { LiveGateway } from "../../live.gateway";
 import { SupabaseService } from "../../supabase/supabase.service";
 import { RidesService } from "./rides.service";
 
@@ -73,8 +79,8 @@ export class UpdateRideDto {
   maxRiders?: number;
 
   @IsOptional()
-  @IsIn(["upcoming", "completed"])
-  status?: "upcoming" | "completed";
+  @IsIn(["upcoming", "completed", "cancelled"])
+  status?: "upcoming" | "completed" | "cancelled";
 }
 
 export class RsvpRideDto {
@@ -126,6 +132,11 @@ export class CreateRiderRideDto {
   privacy!: "invite_only" | "link";
 }
 
+export class UpdateParticipantRoleDto {
+  @IsIn(["Pack Member", "Tail Sweep", "Road Captain", "Medic / Toolkit", "Reel Creator"])
+  role!: "Pack Member" | "Tail Sweep" | "Road Captain" | "Medic / Toolkit" | "Reel Creator";
+}
+
 function haversineKm(a: GeoPointDto, b: GeoPointDto): number {
   const toRad = (d: number) => (d * Math.PI) / 180;
   const dLat = toRad(b.lat - a.lat);
@@ -143,6 +154,9 @@ export class RidesController {
     private readonly authService: RiderAuthService,
     private readonly reads: RiderReads,
     private readonly db: SupabaseService,
+    private readonly riderDb: RiderDatabase,
+    private readonly invites: InviteService,
+    private readonly liveGateway: LiveGateway,
   ) {}
 
   @Get()
@@ -355,6 +369,32 @@ export class RidesController {
       patch.start_time = new Date(ts).toISOString();
     }
 
+    if (dto.status === "cancelled" || dto.status === "completed") {
+      const updatedCount = await this.riderDb.$executeRaw`
+        update public.rides
+        set status = ${dto.status}, updated_at = now()
+        where id = ${id}::uuid
+          and captain_id = ${userId}::uuid
+          and status in ('upcoming', 'ongoing')
+      `;
+      if (!updatedCount) {
+        throw new ConflictException("Ride cannot be transitioned from its current state.");
+      }
+      await this.riderDb.$executeRaw`
+        update public.ride_participants
+        set live_active = false
+        where ride_id = ${id}::uuid
+      `;
+      await this.liveGateway.revokePackAccess(id);
+      const { data: updatedRide } = await this.db
+        .getAdminClient()
+        .from("rides")
+        .select("id,title,meetup_label,start_time,max_riders,status")
+        .eq("id", id)
+        .single();
+      return updatedRide;
+    }
+
     const { data, error } = await this.db
       .getAdminClient()
       .from("rides")
@@ -388,23 +428,41 @@ export class RidesController {
       throw new ForbiddenException("Only the road captain can start this ride.");
     }
 
-    const { error: updateErr } = await this.db
-      .getAdminClient()
-      .from("rides")
-      .update({ status: "ongoing", updated_at: new Date().toISOString() })
-      .eq("id", id);
+    const transitioned = await this.riderDb.$executeRaw`
+      update public.rides
+      set status = 'ongoing', updated_at = now()
+      where id = ${id}::uuid
+        and captain_id = ${userId}::uuid
+        and status = 'upcoming'
+    `;
+    if (!transitioned) {
+      throw new ConflictException("Ride must be upcoming to start.");
+    }
 
-    if (updateErr) throw updateErr;
-
-    await this.db.getAdminClient().from("ride_participants").upsert(
-      {
-        ride_id: id,
-        user_id: userId,
-        rsvp_status: "going",
-        formation_role: "Road Captain",
-      },
-      { onConflict: "ride_id,user_id" },
-    );
+    await this.riderDb.$executeRaw`
+      insert into public.ride_participants (
+        ride_id,
+        user_id,
+        rsvp_status,
+        formation_role,
+        live_active,
+        live_joined_at
+      )
+      values (
+        ${id}::uuid,
+        ${userId}::uuid,
+        'going',
+        'Road Captain',
+        true,
+        now()
+      )
+      on conflict (ride_id, user_id) do update
+      set rsvp_status = 'going',
+          formation_role = 'Road Captain',
+          live_active = true,
+          live_joined_at = now(),
+          updated_at = now()
+    `;
 
     return { ok: true, id, status: "ongoing" };
   }
@@ -435,16 +493,12 @@ export class RidesController {
     }
 
     if (dto.status === "going") {
-      const { count, error: countErr } = await this.db
-        .getAdminClient()
-        .from("ride_participants")
-        .select("user_id", { count: "exact", head: true })
-        .eq("ride_id", id)
-        .eq("rsvp_status", "going");
-      if (countErr) throw countErr;
-      if ((count ?? 0) >= Number(ride.max_riders || 20)) {
-        throw new BadRequestException("This ride is full.");
-      }
+      await this.invites.joinRideAtomically({
+        rideId: id,
+        userId,
+        requireInviteOrPublic: true,
+      });
+      return { ok: true, id, rsvpStatus: "going" };
     }
 
     const { error } = await this.db.getAdminClient().from("ride_participants").upsert(
@@ -453,15 +507,20 @@ export class RidesController {
         user_id: userId,
         rsvp_status: dto.status,
         formation_role: ride.captain_id === userId ? "Road Captain" : "Pack Member",
+        live_active: false,
         updated_at: new Date().toISOString(),
       },
       { onConflict: "ride_id,user_id" },
     );
 
     if (error) throw error;
+    if (dto.status === "out") {
+      await this.liveGateway.revokePackAccess(id, userId);
+    }
     return { ok: true, id, rsvpStatus: dto.status };
   }
 
+  @UseGuards(RegisteredRiderGuard)
   @Post()
   async create(
     @Headers("authorization") auth: string,
@@ -526,7 +585,7 @@ export class RidesController {
       { onConflict: "ride_id,user_id" },
     );
 
-    const shareToken = data.share_token as string;
+    const invite = await this.invites.createInvite(data.id, userId);
     return {
       ride: {
         id: data.id,
@@ -538,11 +597,13 @@ export class RidesController {
         status: data.status,
         visibility: data.visibility,
         maxRiders: data.max_riders,
-        shareToken,
+        shareToken: invite.secret,
       },
-      code: shareToken,
-      shareToken,
-      inviteUrl: `https://motosync-rider.vercel.app/rides?code=${shareToken}`,
+      code: invite.secret,
+      shortCode: invite.shortCode,
+      shareToken: invite.secret,
+      expiresAt: invite.expiresAt,
+      inviteUrl: `motosync://join/${invite.secret}`,
     };
   }
 
@@ -556,27 +617,185 @@ export class RidesController {
 
     const rows = await this.reads.list(
       userId,
-      Prisma.sql`select id,title,share_token from public.rides where id = ${id}::uuid limit 1`,
+      Prisma.sql`select id,title,captain_id from public.rides where id = ${id}::uuid limit 1`,
     );
     const ride = Array.isArray(rows)
-      ? (rows[0] as { id: string; title: string; share_token: string } | undefined)
+      ? (rows[0] as { id: string; title: string; captain_id: string } | undefined)
       : undefined;
     if (!ride) throw new NotFoundException("Ride not found");
+    if (ride.captain_id !== userId) {
+      throw new ForbiddenException("Only the road captain can issue invites.");
+    }
+
+    const invite = await this.invites.createInvite(ride.id, userId);
 
     return {
+      inviteId: invite.id,
       rideId: ride.id,
       title: ride.title,
-      code: ride.share_token,
-      shareToken: ride.share_token,
-      inviteUrl: `https://motosync-rider.vercel.app/rides?code=${ride.share_token}`,
+      code: invite.secret,
+      shortCode: invite.shortCode,
+      shareToken: invite.secret,
+      expiresAt: invite.expiresAt,
+      inviteUrl: `motosync://join/${invite.secret}`,
     };
   }
 
-  @Post(":id/join")
-  join(
-    @Param("id") id: string,
-    @Body() body: { userId: string; role?: string },
+  @Post(":id/invite/revoke")
+  async revokeInvite(
+    @Headers("authorization") auth: string,
+    @Param("id", ParseUUIDPipe) id: string,
   ) {
-    return this.ridesService.join(id, body.userId, body.role);
+    const session = await this.authService.identity(auth);
+    const userId = session.accountId;
+
+    const { data: ride, error } = await this.db
+      .getAdminClient()
+      .from("rides")
+      .select("id,captain_id")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!ride) throw new NotFoundException("Ride not found");
+    if (ride.captain_id !== userId) {
+      throw new ForbiddenException("Only the road captain can revoke invites.");
+    }
+
+    return this.invites.revokeInvitesForRide(id);
+  }
+
+  @Post(":id/join")
+  async join(
+    @Headers("authorization") auth: string,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() body?: { inviteCode?: string },
+  ) {
+    const session = await this.authService.identity(auth);
+    const userId = session.accountId;
+    this.invites.assertRateLimit(`redeem:${userId}`, 10, 60_000);
+
+    let inviteId: string | null = null;
+    if (body?.inviteCode) {
+      const resolved = await this.invites.resolveInvite(body.inviteCode);
+      if (resolved.rideId !== id) {
+        throw new BadRequestException("Invite does not match this ride.");
+      }
+      inviteId = resolved.inviteId;
+    }
+
+    return this.invites.joinRideAtomically({
+      rideId: id,
+      userId,
+      requireInviteOrPublic: true,
+      inviteId,
+    });
+  }
+
+  @Post(":id/live/join")
+  async joinLive(
+    @Headers("authorization") auth: string,
+    @Param("id", ParseUUIDPipe) id: string,
+  ) {
+    const session = await this.authService.identity(auth);
+    const userId = session.accountId;
+
+    const updated = await this.riderDb.$executeRaw`
+      update public.ride_participants rp
+      set live_active = true,
+          live_joined_at = now(),
+          updated_at = now()
+      from public.rides r
+      where rp.ride_id = r.id
+        and rp.ride_id = ${id}::uuid
+        and rp.user_id = ${userId}::uuid
+        and rp.rsvp_status = 'going'
+        and r.status in ('upcoming', 'ongoing')
+    `;
+    if (!updated) {
+      throw new ForbiddenException(
+        "Join this ride with RSVP 'going' before entering live mode.",
+      );
+    }
+    return { ok: true, rideId: id, liveActive: true };
+  }
+
+  @Post(":id/live/leave")
+  async leaveLive(
+    @Headers("authorization") auth: string,
+    @Param("id", ParseUUIDPipe) id: string,
+  ) {
+    const session = await this.authService.identity(auth);
+    const userId = session.accountId;
+
+    await this.riderDb.$executeRaw`
+      update public.ride_participants
+      set live_active = false, updated_at = now()
+      where ride_id = ${id}::uuid and user_id = ${userId}::uuid
+    `;
+    await this.liveGateway.revokePackAccess(id, userId);
+    return { ok: true, rideId: id, liveActive: false };
+  }
+
+  @Patch(":id/participants/:targetUserId/role")
+  async updateParticipantRole(
+    @Headers("authorization") auth: string,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Param("targetUserId", ParseUUIDPipe) targetUserId: string,
+    @Body() dto: UpdateParticipantRoleDto,
+  ) {
+    const session = await this.authService.identity(auth);
+    const userId = session.accountId;
+
+    return this.riderDb.$transaction(async (tx) => {
+      const rideRows = await tx.$queryRaw<{ id: string; captainId: string }[]>`
+        select id, captain_id as "captainId"
+        from public.rides
+        where id = ${id}::uuid
+        for update
+      `;
+      const ride = rideRows[0];
+      if (!ride) throw new NotFoundException("Ride not found");
+      if (ride.captainId !== userId) {
+        throw new ForbiddenException(
+          "Only the road captain can change participant roles.",
+        );
+      }
+
+      const targetRows = await tx.$queryRaw<{ userId: string }[]>`
+        select user_id as "userId"
+        from public.ride_participants
+        where ride_id = ${id}::uuid and user_id = ${targetUserId}::uuid
+        limit 1
+      `;
+      if (!targetRows.length) {
+        throw new NotFoundException("Participant not found on this ride");
+      }
+
+      if (dto.role === "Road Captain" && targetUserId !== userId) {
+        await tx.$executeRaw`
+          update public.rides
+          set captain_id = ${targetUserId}::uuid, updated_at = now()
+          where id = ${id}::uuid
+        `;
+        await tx.$executeRaw`
+          update public.ride_participants
+          set formation_role = 'Pack Member', updated_at = now()
+          where ride_id = ${id}::uuid and user_id = ${userId}::uuid
+        `;
+      }
+
+      await tx.$executeRaw`
+        update public.ride_participants
+        set formation_role = ${dto.role}, updated_at = now()
+        where ride_id = ${id}::uuid and user_id = ${targetUserId}::uuid
+      `;
+
+      return {
+        ride_id: id,
+        user_id: targetUserId,
+        formation_role: dto.role,
+      };
+    });
   }
 }

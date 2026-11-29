@@ -2,14 +2,17 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Headers,
   NotFoundException,
   Param,
   Post,
   UploadedFile,
+  UseGuards,
   UseInterceptors,
 } from "@nestjs/common";
+import { RegisteredRiderGuard } from "../../rider-auth/registered-rider.guard";
 import { FileInterceptor } from "@nestjs/platform-express";
 import { Prisma } from "@prisma/client";
 import {
@@ -330,6 +333,7 @@ export class ExpensesController {
     };
   }
 
+  @UseGuards(RegisteredRiderGuard)
   @Post("rides/:id/expenses")
   async createExpense(
     @Headers("authorization") auth: string,
@@ -372,6 +376,7 @@ export class ExpensesController {
     return data;
   }
 
+  @UseGuards(RegisteredRiderGuard)
   @Post("expenses/:id/settle")
   async settleExpense(
     @Headers("authorization") auth: string,
@@ -395,21 +400,67 @@ export class ExpensesController {
     if (fetchErr) throw fetchErr;
     if (!exp) throw new NotFoundException("Expense not found");
 
+    const admin = this.db.getAdminClient();
+    const [{ data: ride }, { data: goingRows }] = await Promise.all([
+      admin
+        .from("rides")
+        .select("id,captain_id")
+        .eq("id", exp.ride_id)
+        .maybeSingle(),
+      admin
+        .from("ride_participants")
+        .select("user_id,rsvp_status")
+        .eq("ride_id", exp.ride_id)
+        .eq("rsvp_status", "going"),
+    ]);
+
+    const goingIds = new Set(
+      (Array.isArray(goingRows) ? goingRows : []).map((r: any) => String(r.user_id)),
+    );
+    const isCallerMember =
+      ride?.captain_id === userId || goingIds.has(userId);
+    if (!isCallerMember) {
+      throw new ForbiddenException("You are not a member of this ride.");
+    }
+
     const meta = parseMeta(exp.line_items);
-    const targetSettler =
-      exp.paid_by_user_id === userId && body?.debtorId
-        ? body.debtorId
-        : userId;
+    const targetDebtorId = body?.debtorId?.trim() || userId;
+    if (!UUID_RE.test(targetDebtorId)) {
+      throw new BadRequestException("Invalid debtor identifier");
+    }
+
+    if (exp.paid_by_user_id !== userId && targetDebtorId !== userId) {
+      throw new ForbiddenException(
+        "Only the payer or the debtor of this allocation can mark it settled.",
+      );
+    }
+
+    const hasCustomSplits =
+      meta.splits && Object.keys(meta.splits).length > 0;
+    const isAllocatedDebtor =
+      targetDebtorId !== exp.paid_by_user_id &&
+      (hasCustomSplits
+        ? Number(meta.splits![targetDebtorId] ?? 0) > 0
+        : goingIds.has(targetDebtorId));
+
+    if (!isAllocatedDebtor) {
+      throw new BadRequestException(
+        "No recorded debt allocation found for this debtor.",
+      );
+    }
 
     const updatedSettled = Array.from(
-      new Set([...meta.settledBy, targetSettler]),
+      new Set([...meta.settledBy, targetDebtorId]),
     );
 
-    const { error: updateErr } = await this.db
-      .getAdminClient()
+    const { error: updateErr } = await admin
       .from("ride_expenses")
       .update({
-        line_items: { category: meta.category, settledBy: updatedSettled },
+        line_items: {
+          category: meta.category,
+          settledBy: updatedSettled,
+          ...(meta.splits ? { splits: meta.splits } : {}),
+        },
       })
       .eq("id", expenseId);
 
@@ -418,6 +469,7 @@ export class ExpensesController {
     return { ok: true, id: expenseId, settled: true };
   }
 
+  @UseGuards(RegisteredRiderGuard)
   @Post("uploads/receipt")
   @UseInterceptors(FileInterceptor("file"))
   async uploadReceipt(
@@ -457,6 +509,7 @@ export class ExpensesController {
     };
   }
 
+  @UseGuards(RegisteredRiderGuard)
   @Post("expenses")
   @UseInterceptors(FileInterceptor("receipt"))
   async createMultipartExpense(

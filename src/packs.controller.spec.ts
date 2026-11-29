@@ -7,6 +7,7 @@ import { Test } from "@nestjs/testing";
 import { PacksController } from "./packs.controller";
 import { RiderAuthService } from "./rider-auth/service";
 import { RiderReads } from "./rider-auth/reads";
+import { InviteService } from "./rider-auth/invite.service";
 import { SupabaseService } from "./supabase/supabase.service";
 import { LiveGateway } from "./live.gateway";
 
@@ -39,6 +40,14 @@ describe("PacksController", () => {
                 account: { id: actor, name: "Harpreet", isGuest: false },
               };
             },
+          },
+        },
+        {
+          provide: InviteService,
+          useValue: {
+            assertRateLimit: jest.fn(),
+            resolveInvite: jest.fn(),
+            joinRideAtomically: jest.fn(),
           },
         },
         {
@@ -146,6 +155,7 @@ describe("PacksController", () => {
           avatar_url: null,
           primary_bike: "Himalayan 450",
           role: "Road Captain",
+          live_active: true,
           speed_kmh: 60,
           last_seen_at: "2026-11-29T07:59:00.000Z",
           lat: 12.97,

@@ -3,9 +3,11 @@ import {
   Body,
   ConflictException,
   Controller,
+  ForbiddenException,
   Get,
   Headers,
   NotFoundException,
+  Optional,
   Param,
   Post,
   Query,
@@ -14,6 +16,7 @@ import { Prisma } from "@prisma/client";
 import { IsIn, IsNumber, IsOptional, IsString, IsUUID, MinLength } from "class-validator";
 import { RiderAuthService } from "./rider-auth/service";
 import { RiderReads } from "./rider-auth/reads";
+import { InviteService } from "./rider-auth/invite.service";
 import { SupabaseService } from "./supabase/supabase.service";
 import { LiveGateway, type HazardType } from "./live.gateway";
 
@@ -49,64 +52,20 @@ export class PacksController {
     private readonly reads: RiderReads,
     private readonly db: SupabaseService,
     private readonly liveGateway: LiveGateway,
+    private readonly invites: InviteService,
   ) {}
 
-  private extractInviteCode(raw: string): string {
-    const trimmed = raw.trim();
-    if (trimmed.includes("code=")) {
-      return trimmed.split("code=").pop()?.split("&")[0]?.trim() || trimmed;
-    }
-    if (trimmed.includes("/join/")) {
-      return trimmed.split("/join/").pop()?.split(/[?#]/)[0]?.trim() || trimmed;
-    }
-    return trimmed;
-  }
-
   private async resolveInviteRide(userId: string, rawCode: string) {
-    const extracted = this.extractInviteCode(rawCode);
-    const shortCode = extracted.toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const isUuid = UUID_RE.test(extracted);
-    const isShort = shortCode.length === 6;
-
-    if (!isUuid && !isShort) {
-      throw new BadRequestException({
-        code: "invalid",
-        message: "Enter a valid 6-character invite code.",
-      });
-    }
+    const resolved = await this.invites.resolveInvite(rawCode);
+    const rideId = resolved.rideId;
 
     const admin = this.db.getAdminClient();
-    let ride: any = null;
-
-    if (isUuid) {
-      const { data, error } = await admin
-        .from("rides")
-        .select("id,title,status,max_riders,start_time,meetup_label,captain_id")
-        .or(`id.eq.${extracted},share_token.eq.${extracted}`)
-        .maybeSingle();
-      if (error) throw error;
-      ride = data;
-    } else {
-      const rows = await this.reads.list(
-        userId,
-        Prisma.sql`
-          select
-            r.id,
-            r.title,
-            r.status,
-            r.max_riders,
-            r.start_time,
-            r.meetup_label,
-            r.captain_id
-          from public.rides r
-          where upper(left(replace(r.id::text, '-', ''), 6)) = ${shortCode}
-             or upper(left(coalesce(r.share_token::text, ''), 6)) = ${shortCode}
-          order by r.start_time desc
-          limit 1
-        `,
-      );
-      ride = Array.isArray(rows) ? rows[0] : null;
-    }
+    const { data: ride, error } = await admin
+      .from("rides")
+      .select("id,title,status,max_riders,start_time,meetup_label,captain_id")
+      .eq("id", rideId)
+      .maybeSingle();
+    if (error) throw error;
 
     if (!ride) {
       throw new NotFoundException({
@@ -167,7 +126,6 @@ export class PacksController {
       meetupLabel: (ride.meetup_label as string | null) ?? "Meetup TBD",
       riderCount,
       maxRiders,
-      inviteCode: String(ride.id).replace(/-/g, "").slice(0, 6).toUpperCase(),
     };
   }
 
@@ -177,6 +135,7 @@ export class PacksController {
     @Query("code") code = "",
   ) {
     const session = await this.authService.identity(auth);
+    this.invites.assertRateLimit(`preview:${session.accountId}`, 20, 60_000);
     return this.resolveInviteRide(session.accountId, code);
   }
 
@@ -252,6 +211,7 @@ export class PacksController {
             p.avatar_url,
             p.primary_bike,
             rp.formation_role as role,
+            rp.live_active as live_active,
             rp.current_speed_kmh as speed_kmh,
             rp.updated_at as last_seen_at,
             ST_Y(rp.last_coords::geometry) as lat,
@@ -279,6 +239,18 @@ export class PacksController {
       ),
     ]);
 
+    const isActiveLiveParticipant =
+      Array.isArray(participantRows) &&
+      participantRows.some(
+        (row: Record<string, any>) =>
+          row.id === userId && row.live_active === true,
+      );
+    if (!isActiveLiveParticipant) {
+      throw new ForbiddenException(
+        "Start or join the live ride to view pack coordinates.",
+      );
+    }
+
     const liveMap = new Map(
       this.liveGateway.getLiveRiders(ride.id).map((r) => [r.id, r]),
     );
@@ -286,18 +258,20 @@ export class PacksController {
     const riders = (Array.isArray(participantRows) ? participantRows : []).map(
       (row: Record<string, any>) => {
         const live = liveMap.get(row.id);
+        const isRiding = Boolean(live) || row.live_active === true;
         return {
           id: row.id as string,
           name: (live?.name || row.name || "Rider") as string,
           avatarUrl: (row.avatar_url as string | null) ?? null,
           bike: (row.primary_bike as string | null) ?? null,
           role: (row.role as string) || "Pack Member",
+          status: isRiding ? "Riding" : "Not riding",
           isCaptain:
             row.id === ride.captain_id || row.role === "Road Captain",
-          lat: live?.lat ?? (row.lat != null ? Number(row.lat) : null),
-          lng: live?.lng ?? (row.lng != null ? Number(row.lng) : null),
-          heading: live?.heading ?? 0,
-          speedKmh: live?.speedKmh ?? Number(row.speed_kmh ?? 0),
+          lat: isRiding ? (live?.lat ?? (row.lat != null ? Number(row.lat) : null)) : null,
+          lng: isRiding ? (live?.lng ?? (row.lng != null ? Number(row.lng) : null)) : null,
+          heading: isRiding ? (live?.heading ?? 0) : 0,
+          speedKmh: isRiding ? (live?.speedKmh ?? Number(row.speed_kmh ?? 0)) : 0,
           battery: live?.battery ?? null,
           lastSeenAt:
             live?.lastSeenAt ??
@@ -416,27 +390,21 @@ export class PacksController {
   ) {
     const session = await this.authService.identity(auth);
     const userId = session.accountId;
-    const summary = await this.resolveInviteRide(userId, body.code);
+    this.invites.assertRateLimit(`redeem:${userId}`, 10, 60_000);
+    const resolved = await this.invites.resolveInvite(body.code);
 
-    const { error: upsertErr } = await this.db
-      .getAdminClient()
-      .from("ride_participants")
-      .upsert(
-        {
-          ride_id: summary.rideId,
-          user_id: userId,
-          rsvp_status: "going",
-          formation_role: "Pack Member",
-        },
-        { onConflict: "ride_id,user_id" },
-      );
-
-    if (upsertErr) throw upsertErr;
+    const joined = await this.invites.joinRideAtomically({
+      rideId: resolved.rideId,
+      userId,
+      requireInviteOrPublic: true,
+      inviteId: resolved.inviteId,
+    });
 
     return {
       ok: true,
-      rideId: summary.rideId,
-      title: summary.title,
+      rideId: joined.rideId,
+      title: joined.title,
+      role: joined.role,
     };
   }
 }
