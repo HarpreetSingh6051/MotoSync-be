@@ -98,8 +98,8 @@ export function simplifyRideBalances(
 
   for (const [id, raw] of net.entries()) {
     const val = round2(raw);
-    if (val > 0.01) creditors.push({ id, amount: val });
-    else if (val < -0.01) debtors.push({ id, amount: round2(-val) });
+    if (val > 0) creditors.push({ id, amount: val });
+    else if (val < 0) debtors.push({ id, amount: round2(-val) });
   }
 
   creditors.sort((a, b) => b.amount - a.amount || a.id.localeCompare(b.id));
@@ -114,7 +114,7 @@ export function simplifyRideBalances(
     const creditor = creditors[j];
     const transfer = round2(Math.min(debtor.amount, creditor.amount));
 
-    if (transfer > 0.01) {
+    if (transfer > 0) {
       const fromUser = byId.get(debtor.id);
       const toUser = byId.get(creditor.id);
       const expenseId =
@@ -141,8 +141,8 @@ export function simplifyRideBalances(
     debtor.amount = round2(debtor.amount - transfer);
     creditor.amount = round2(creditor.amount - transfer);
 
-    if (debtor.amount <= 0.01) i += 1;
-    if (creditor.amount <= 0.01) j += 1;
+    if (debtor.amount <= 0) i += 1;
+    if (creditor.amount <= 0) j += 1;
   }
 
   return settlements;

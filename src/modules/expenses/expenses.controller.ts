@@ -1,3 +1,4 @@
+import { validateReceipt, receiptLimits } from "./receipt-validation";
 import {
   BadRequestException,
   Body,
@@ -204,7 +205,7 @@ export class ExpensesController {
       ),
     ]);
 
-    const expenses = (Array.isArray(rows) ? rows : []).map((r: any) => {
+    const expenses = await Promise.all((Array.isArray(rows) ? rows : []).map(async (r: any) => {
       const meta = parseMeta(r.lineItems);
       return {
         id: r.id as string,
@@ -215,13 +216,13 @@ export class ExpensesController {
         splitCount: Number(r.splitCount || 1),
         category: meta.category,
         settled: meta.settledBy.includes(userId),
-        receiptImageUrl: (r.receiptImageUrl as string | null) ?? null,
+        receiptImageUrl: await this.receiptLink(r.receiptImageUrl),
         paidById: r.paidById as string,
         payerName: r.payerName as string,
         payerAvatarUrl: (r.payerAvatarUrl as string | null) ?? null,
         createdAt: new Date(r.createdAt).toISOString(),
       };
-    });
+    }));
 
     const participants = (Array.isArray(participantRows) ? participantRows : []).map(
       (p: any) => ({
@@ -331,6 +332,13 @@ export class ExpensesController {
       youAreOwed: Math.round(youAreOwed * 100) / 100,
       settlements,
     };
+  }
+
+  private async receiptLink(value: string | null): Promise<string | null> {
+    if (!value?.startsWith("private-receipt:")) return value ?? null;
+    const { data, error } = await this.db.getAdminClient().storage.from("receipts").createSignedUrl(value.slice("private-receipt:".length), 300);
+    if (error) throw error;
+    return data?.signedUrl ?? null;
   }
 
   @UseGuards(RegisteredRiderGuard)
@@ -471,7 +479,7 @@ export class ExpensesController {
 
   @UseGuards(RegisteredRiderGuard)
   @Post("uploads/receipt")
-  @UseInterceptors(FileInterceptor("file"))
+  @UseInterceptors(FileInterceptor("file", { limits: receiptLimits }))
   async uploadReceipt(
     @Headers("authorization") auth: string,
     @UploadedFile() file?: UploadedReceiptFile,
@@ -489,6 +497,7 @@ export class ExpensesController {
       throw new BadRequestException("Receipt image must be under 5 MB.");
     }
 
+    validateReceipt(file.buffer, file.mimetype.toLowerCase());
     const ext = file.mimetype.split("/")[1] || "jpg";
     const path = `${userId}/${Date.now()}.${ext}`;
     const storage = this.db.getAdminClient().storage.from("receipts");
@@ -497,9 +506,10 @@ export class ExpensesController {
       upsert: false,
     });
 
-    const publicUrl = error
-      ? `receipt://${path}`
-      : storage.getPublicUrl(path).data.publicUrl;
+    if (error) throw error;
+    const { data: signed, error: signingError } = await storage.createSignedUrl(path, 300);
+    if (signingError || !signed?.signedUrl) throw signingError || new Error("Receipt signing failed");
+    const publicUrl = signed.signedUrl;
 
     return {
       url: publicUrl,
@@ -511,7 +521,7 @@ export class ExpensesController {
 
   @UseGuards(RegisteredRiderGuard)
   @Post("expenses")
-  @UseInterceptors(FileInterceptor("receipt"))
+  @UseInterceptors(FileInterceptor("receipt", { limits: receiptLimits }))
   async createMultipartExpense(
     @Headers("authorization") auth: string,
     @Body() rawBody: Record<string, any>,
@@ -566,6 +576,9 @@ export class ExpensesController {
         ? rawBody.receiptUrl.trim()
         : null;
 
+    if (receiptUrl?.startsWith("private-receipt:") && !receiptUrl.startsWith("private-receipt:" + userId + "/")) {
+      throw new ForbiddenException("Receipt must belong to this account.");
+    }
     if (receiptFile) {
       if (!ALLOWED_RECEIPT_MIMES.has(receiptFile.mimetype.toLowerCase())) {
         throw new BadRequestException("Receipt must be JPEG, PNG, or WebP.");
@@ -573,15 +586,17 @@ export class ExpensesController {
       if (receiptFile.size > MAX_RECEIPT_BYTES) {
         throw new BadRequestException("Receipt image must be under 5 MB.");
       }
+      validateReceipt(receiptFile.buffer, receiptFile.mimetype.toLowerCase());
       const ext = receiptFile.mimetype.split("/")[1] || "jpg";
       const path = `${userId}/${Date.now()}.${ext}`;
       const storage = this.db.getAdminClient().storage.from("receipts");
       const { error: upErr } = await storage.upload(path, receiptFile.buffer, {
         contentType: receiptFile.mimetype,
       });
-      receiptUrl = upErr
-        ? `receipt://${path}`
-        : storage.getPublicUrl(path).data.publicUrl;
+      if (upErr) throw upErr;
+      const { data: signed, error: signingError } = await storage.createSignedUrl(path, 300);
+      if (signingError || !signed?.signedUrl) throw signingError || new Error("Receipt signing failed");
+      receiptUrl = "private-receipt:" + path;
     }
 
     const splitCount = Math.max(1, splits.length || 1);

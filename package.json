@@ -18,7 +18,7 @@
     "test:cov": "jest --coverage",
     "test:batch1b": "node scripts/batch1b-gate.mjs",
     "test:e2e": "jest --config ./test/jest-e2e.json",
-    "prebuild": "prisma generate"
+    "prebuild": "node scripts/generate-prisma.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.15",

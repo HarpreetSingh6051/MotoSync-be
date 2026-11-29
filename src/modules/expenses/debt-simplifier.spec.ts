@@ -28,6 +28,14 @@ describe("simplifyRideBalances (minimal-transaction debt simplifier)", () => {
     });
   });
 
+  it("preserves a one-cent debt", () => {
+    const result = simplifyRideBalances(riders.slice(0, 2), [{
+      id: "cent", paidById: "u1", amount: 0.02, currency: "INR", participantIds: ["u1", "u2"],
+    }]);
+    expect(result).toHaveLength(1);
+    expect(result[0].amount).toBe(0.01);
+  });
+
   it("collapses circular 3-person debts into a single minimal transfer", () => {
     // u1 pays 300 for u1+u2 (u2 owes u1 150)
     // u2 pays 300 for u2+u3 (u3 owes u2 150)
