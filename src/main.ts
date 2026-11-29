@@ -43,6 +43,7 @@ async function bootstrap() {
 
   const port = configService.get("PORT") || 4000;
   await app.listen(port);
+  process.send?.({ listeningPort: app.getHttpServer().address().port });
   console.log(
     `🚀 MotoSync API running on: http://localhost:${port}${apiPrefix}`,
   );
