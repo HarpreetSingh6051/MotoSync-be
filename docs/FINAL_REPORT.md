@@ -67,3 +67,19 @@ The runner creates a disposable local Supabase project, applies every SQL migrat
 
 The repository still needs an ESLint flat configuration. Production deployment remains blocked until the acceptance assertions and remaining feature work are complete.
 
+
+## Evidence index
+
+- src/modules/rides/rides.controller.ts:83 — export class JoinRideDto
+- src/modules/rides/rides.controller.ts:397 — private async finishRide
+- src/modules/rides/rides.controller.ts:416 — async startRide
+- src/modules/rides/rides.controller.ts:704 — async joinLive
+- src/live.gateway.ts:189 — private async ensureSessionValid
+- src/live.gateway.ts:525 — const isCaptain =
+- src/rider-auth/invite.service.ts:261 — !inviteId
+- src/auth/batch2-integration.spec.ts:97 — rejects forged join fields
+- src/auth/batch2-integration.spec.ts:116 — denies guest ride
+- src/auth/batch2-integration.spec.ts:127 — removes passive sockets
+- src/auth/batch2-integration.spec.ts:187 — two Nest processes
+- src/modules/users/users.controller.ts:4 — @Controller('admin/users')
+- supabase/migrations/014_live_access.sql:3 — create or replace function
