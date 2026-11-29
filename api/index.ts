@@ -1,3 +1,4 @@
+import { setupRiderAuthDocs } from "../src/rider-auth/docs";
 import { ConfigService } from "@nestjs/config";
 import {
   requestLogging,
@@ -22,7 +23,8 @@ async function bootstrapServer(): Promise<Express> {
     );
     const config = app.get(ConfigService);
     app.setGlobalPrefix(config.get("API_PREFIX") || "api/v1");
-    app.use(requestLogging);
+    setupRiderAuthDocs(app);
+  app.use(requestLogging);
     app.useGlobalFilters(new ApiExceptionFilter());
     app.use(helmet());
     app.use(compression());
@@ -49,3 +51,4 @@ export default async function handler(req: Request, res: Response) {
   const server = await bootstrapServer();
   return server(req, res);
 }
+

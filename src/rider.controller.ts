@@ -14,7 +14,9 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { createClient } from "@supabase/supabase-js";
+import { Prisma } from "@prisma/client";
+import { RiderAuthService } from "./rider-auth/service";
+import { RiderReads } from "./rider-auth/reads";
 import { SupabaseService } from "./supabase/supabase.service";
 import { IsIn, IsOptional, IsString, IsUUID, MaxLength } from "class-validator";
 
@@ -28,34 +30,22 @@ export class RiderActionDto {
 @Controller("rider")
 export class RiderController {
   constructor(
-    private readonly config: ConfigService,
+    private readonly authService: RiderAuthService,
+    private readonly reads: RiderReads,
     private readonly db: SupabaseService,
   ) {}
   private async session(auth: string) {
-    const token = auth?.match(/^Bearer (.+)$/)?.[1];
-    if (!token)
-      throw new UnauthorizedException("Sign in to your rider account");
-    const { data, error } = await this.db.getClient().auth.getUser(token);
-    if (error || !data.user)
-      throw new UnauthorizedException("Your session expired");
+    const { accountId: id } = await this.authService.identity(auth);
     const profile = await this.db
       .getAdminClient()
       .from("profiles")
       .select("id,full_name,city,country,is_rider,status")
-      .eq("id", data.user.id)
+      .eq("id", id)
       .maybeSingle();
     if (profile.error) throw profile.error;
     if (!profile.data?.is_rider || profile.data.status !== "active")
       throw new ForbiddenException("An active rider account is required");
-    const client = createClient(
-      this.config.getOrThrow("SUPABASE_URL"),
-      this.config.getOrThrow("SUPABASE_ANON_KEY"),
-      {
-        auth: { persistSession: false, autoRefreshToken: false },
-        global: { headers: { Authorization: auth } },
-      },
-    );
-    return { client, profile: profile.data, id: data.user.id };
+    return { profile: profile.data, id };
   }
   private async feature(key: string) {
     const { data, error } = await this.db
@@ -83,88 +73,47 @@ export class RiderController {
     @Param("kind") kind: string,
     @Query("page") page = "1",
   ) {
-    const { client, id } = await this.session(auth);
+    const { id } = await this.session(auth);
     const n = Number(page);
     if (!Number.isInteger(n) || n < 1 || n > 100000)
       throw new BadRequestException("Invalid page");
-    let query: any;
-    switch (kind) {
-      case "rides":
-        await this.feature("rides");
-        query = client
-          .from("rides")
-          .select(
-            "id,title,route_summary,start_time,meetup_label,distance_km,status,visibility,max_riders,club_id",
-          )
-          .order("start_time", { ascending: false });
-        break;
-      case "clubs":
-        await this.feature("clubs");
-        query = client
-          .from("clubs")
-          .select("id,name,description,city,privacy,member_count")
-          .order("name");
-        break;
-      case "memberships":
-        await this.feature("clubs");
-        query = client
-          .from("club_members")
-          .select("club_id,role,clubs(id,name,city)")
-          .eq("user_id", id)
-          .order("joined_at", { ascending: false });
-        break;
-      case "my-rides":
-        await this.feature("rides");
-        query = client
-          .from("ride_participants")
-          .select(
-            "ride_id,rsvp_status,formation_role,rides(id,title,start_time,meetup_label,status)",
-          )
-          .eq("user_id", id)
-          .neq("rsvp_status", "out")
-          .order("updated_at", { ascending: false });
-        break;
-      case "expenses":
-        await this.feature("splits");
-        query = client
-          .from("ride_expenses")
-          .select(
-            "id,title,amount,currency,per_rider_share,split_count,created_at,rides(title)",
-          )
-          .order("created_at", { ascending: false });
-        break;
-      case "announcements":
-        query = client
-          .from("platform_announcements")
-          .select("id,title,body,publish_at")
-          .order("publish_at", { ascending: false });
-        break;
-      default:
-        throw new NotFoundException("Unknown rider feed");
-    }
-    const { data, error } = await query.range((n - 1) * 25, n * 25 - 1);
-    if (error) throw error;
-    return data;
+    const feeds = {
+      rides: Prisma.sql`select id,title,route_summary,start_time,meetup_label,distance_km,status,visibility,max_riders,club_id from public.rides order by start_time desc,id`,
+      clubs: Prisma.sql`select id,name,description,city,privacy,member_count from public.clubs order by name,id`,
+      memberships: Prisma.sql`select m.club_id,m.role,json_build_object('id',c.id,'name',c.name,'city',c.city) as clubs from public.club_members m left join public.clubs c on c.id=m.club_id where m.user_id=${id}::uuid order by m.joined_at desc,m.club_id`,
+      "my-rides": Prisma.sql`select m.ride_id,m.rsvp_status,m.formation_role,json_build_object('id',r.id,'title',r.title,'start_time',r.start_time,'meetup_label',r.meetup_label,'status',r.status) as rides from public.ride_participants m left join public.rides r on r.id=m.ride_id where m.user_id=${id}::uuid and m.rsvp_status<>'out' order by m.updated_at desc,m.ride_id`,
+      expenses: Prisma.sql`select e.id,e.title,e.amount,e.currency,e.per_rider_share,e.split_count,e.created_at,json_build_object('title',r.title) as rides from public.ride_expenses e left join public.rides r on r.id=e.ride_id order by e.created_at desc,e.id`,
+      announcements: Prisma.sql`select id,title,body,publish_at from public.platform_announcements order by publish_at desc,id`,
+    };
+    if (!Object.prototype.hasOwnProperty.call(feeds, kind))
+      throw new NotFoundException("Unknown rider feed");
+    const flag = {
+      rides: "rides",
+      clubs: "clubs",
+      memberships: "clubs",
+      "my-rides": "rides",
+      expenses: "splits",
+    }[kind];
+    if (flag) await this.feature(flag);
+    return this.reads.list(
+      id,
+      Prisma.sql`${feeds[kind]} limit 25 offset ${(n - 1) * 25}`,
+    );
   }
   @Get("clubs/:id/messages") async messages(
     @Headers("authorization") auth: string,
     @Param("id", ParseUUIDPipe) id: string,
     @Query("page") page = "1",
   ) {
-    const { client } = await this.session(auth);
+    const session = await this.session(auth);
     await this.feature("chat");
     const n = Number(page);
     if (!Number.isInteger(n) || n < 1 || n > 100000)
       throw new BadRequestException("Invalid page");
-    const result = await client
-      .from("chat_messages")
-      .select("id,message_text,created_at,sender_id")
-      .eq("club_id", id)
-      .is("ride_id", null)
-      .order("created_at", { ascending: false })
-      .range((n - 1) * 25, n * 25 - 1);
-    if (result.error) throw result.error;
-    return result.data;
+    return this.reads.list(
+      session.id,
+      Prisma.sql`select id,message_text,created_at,sender_id from public.chat_messages where club_id=${id}::uuid and ride_id is null order by created_at desc,id limit 25 offset ${(n - 1) * 25}`,
+    );
   }
   @Post("actions") async action(
     @Headers("authorization") auth: string,
@@ -180,14 +129,12 @@ export class RiderController {
     );
     if (body.operation === "message" && !body.message?.trim())
       throw new BadRequestException("Enter a message");
-    const result = await this.db
-      .getAdminClient()
-      .rpc("rider_operate", {
-        operation: body.operation,
-        target_id: body.target_id,
-        message_body: body.message?.trim() || null,
-        actor_id: id,
-      });
+    const result = await this.db.getAdminClient().rpc("rider_operate", {
+      operation: body.operation,
+      target_id: body.target_id,
+      message_body: body.message?.trim() || null,
+      actor_id: id,
+    });
     if (result.error) {
       if (result.error.code === "P0001")
         throw new BadRequestException(result.error.message);

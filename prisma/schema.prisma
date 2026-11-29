@@ -1,0 +1,29 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+  schemas = ["rider_auth"]
+}
+model RiderAccount {
+  id String @id @db.Uuid
+  email String? @unique
+  passwordHash String? @map("password_hash")
+  name String
+  isGuest Boolean @map("is_guest")
+  legacyId String? @unique @map("supabase_user_id") @db.Uuid
+  sessions RiderSession[]
+  @@map("accounts")
+  @@schema("rider_auth")
+}
+model RiderSession {
+  id String @id @db.Uuid
+  accountId String @map("account_id") @db.Uuid
+  account RiderAccount @relation(fields:[accountId],references:[id],onDelete:Cascade)
+  digest String @unique
+  expiresAt DateTime @map("expires_at") @db.Timestamptz
+  @@index([accountId])
+  @@map("sessions")
+  @@schema("rider_auth")
+}

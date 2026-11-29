@@ -28,7 +28,6 @@ export class AdminGuard implements CanActivate {
           "SoundsController",
           "CampaignsController",
           "ClubsController",
-          "RidesController",
         ].includes(controller));
     if (!privileged) {
       const feature = (

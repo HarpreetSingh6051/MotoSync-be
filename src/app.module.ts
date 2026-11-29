@@ -1,4 +1,8 @@
+import { RiderAuthModule } from "./rider-auth/module";
 import { AnnouncementsController } from "./announcements.controller";
+import { HomeController } from "./home.controller";
+import { LiveGateway } from "./live.gateway";
+import { PacksController } from "./packs.controller";
 import { RiderController } from "./rider.controller";
 import { AuthController } from "./auth/auth.controller";
 import { APP_GUARD } from "@nestjs/core";
@@ -16,17 +20,20 @@ import { SoundsModule } from "./modules/sounds/sounds.module";
 import { CampaignsModule } from "./modules/campaigns/campaigns.module";
 import { AdminModule } from "./modules/admin/admin.module";
 import { ReportsModule } from "./modules/reports/reports.module";
+import { ExpensesModule } from "./modules/expenses/expenses.module";
+import { ProfileModule } from "./modules/profile/profile.module";
+import { NotificationsModule } from "./modules/notifications/notifications.module";
 
 @Module({
-  controllers: [AuthController, AnnouncementsController, RiderController],
-  providers: [{ provide: APP_GUARD, useClass: AdminGuard }],
+  controllers: [AuthController, AnnouncementsController, HomeController, PacksController, RiderController],
+  providers: [{ provide: APP_GUARD, useClass: AdminGuard }, LiveGateway],
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: [".env.local", ".env"],
     }),
     SupabaseModule,
-    HealthModule,
+    RiderAuthModule, HealthModule,
     UsersModule,
     RidesModule,
     ClubsModule,
@@ -36,6 +43,10 @@ import { ReportsModule } from "./modules/reports/reports.module";
     CampaignsModule,
     AdminModule,
     ReportsModule,
+    ExpensesModule,
+    ProfileModule,
+    NotificationsModule,
   ],
 })
 export class AppModule {}
+

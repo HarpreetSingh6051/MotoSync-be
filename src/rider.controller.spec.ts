@@ -1,3 +1,6 @@
+import { RiderReads } from "./rider-auth/reads";
+import { RiderAuthService } from "./rider-auth/service";
+import { UnauthorizedException } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { ValidationPipe, INestApplication } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
@@ -28,6 +31,16 @@ describe("Rider HTTP boundary", () => {
     const module = await Test.createTestingModule({
       controllers: [RiderController],
       providers: [
+        { provide: RiderReads, useValue: {} },
+        {
+          provide: RiderAuthService,
+          useValue: {
+            identity: async (header: string) => {
+              if (header !== "Bearer valid") throw new UnauthorizedException();
+              return { accountId: actor };
+            },
+          },
+        },
         {
           provide: ConfigService,
           useValue: {

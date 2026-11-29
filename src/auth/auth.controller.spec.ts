@@ -1,4 +1,4 @@
-﻿import { AuthController } from "./auth.controller";
+import { AuthController } from "./auth.controller";
 describe("Auth gateway", () => {
   const config = {
     get: (name: string) =>
@@ -36,7 +36,7 @@ describe("Auth gateway", () => {
       });
     global.fetch = fetchMock;
     const res = response();
-    await new AuthController(config as any).forward(
+    await new AuthController(config as any, {} as any).forward(
       "token",
       {
         method: "POST",
@@ -56,7 +56,7 @@ describe("Auth gateway", () => {
   it("does not expose admin, signup or arbitrary proxy endpoints", async () => {
     global.fetch = jest.fn();
     const res = response();
-    await new AuthController(config as any).forward(
+    await new AuthController(config as any, {} as any).forward(
       "signup",
       { method: "POST" } as any,
       res,
@@ -67,7 +67,7 @@ describe("Auth gateway", () => {
   it("fails with a useful error when upstream is unavailable", async () => {
     global.fetch = jest.fn().mockRejectedValue(new Error("network"));
     await expect(
-      new AuthController(config as any).forward(
+      new AuthController(config as any, {} as any).forward(
         "token",
         { method: "POST", query: {}, headers: {}, body: {} } as any,
         response(),
@@ -75,3 +75,4 @@ describe("Auth gateway", () => {
     ).rejects.toThrow("Cannot reach authentication provider");
   });
 });
+

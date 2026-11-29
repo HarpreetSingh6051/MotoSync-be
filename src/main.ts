@@ -1,3 +1,4 @@
+import { setupRiderAuthDocs } from "./rider-auth/docs";
 import {
   requestLogging,
   ApiExceptionFilter,
@@ -23,6 +24,7 @@ async function bootstrap() {
     .filter(Boolean);
 
   app.setGlobalPrefix(apiPrefix);
+  setupRiderAuthDocs(app);
   app.use(requestLogging);
   app.useGlobalFilters(new ApiExceptionFilter());
   app.use(helmet());
@@ -46,3 +48,4 @@ async function bootstrap() {
   );
 }
 bootstrap();
+
