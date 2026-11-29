@@ -1,0 +1,24 @@
+PASS src/packs.controller.spec.ts (15.018 s)
+[Nest] 25928  - 29/11/2026, 8:26:08 pm   ERROR [HTTP] {"requestId":"2e21da60-a570-4a31-a1e2-d963c222f023","errorType":"UnauthorizedException","status":401,"message":"Sign in as an administrator"}
+PASS src/modules/admin/admin-http.spec.ts (5.532 s)
+PASS src/modules/admin/operations.service.spec.ts
+PASS src/home.controller.spec.ts
+PASS src/modules/rides/rides.controller.spec.ts (7.406 s)
+PASS src/rider.controller.spec.ts (10.056 s)
+PASS src/auth/auth.controller.spec.ts (8.013 s)
+PASS src/modules/users/live-directory.spec.ts
+PASS src/auth/feature-availability.spec.ts
+PASS src/modules/plans/plans.service.spec.ts
+PASS src/auth/admin-separation.spec.ts
+PASS src/modules/admin/config.service.spec.ts
+PASS src/modules/admin/accounts.service.spec.ts
+PASS src/auth/admin.guard.spec.ts (5.54 s)
+PASS src/modules/admin/admin.dto.spec.ts
+PASS src/modules/expenses/debt-simplifier.spec.ts
+
+Test Suites: 16 passed, 16 total
+Tests:       92 passed, 92 total
+Snapshots:   0 total
+Time:        77.825 s
+Ran all test suites.
+Exit code 0

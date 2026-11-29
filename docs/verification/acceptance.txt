@@ -1,0 +1,6 @@
+
+> motosync-backend@1.0.0 test:batch1b
+> node scripts/batch1b-gate.mjs
+
+Missing required executable: docker
+Exit code 1

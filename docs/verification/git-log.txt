@@ -1,0 +1,5 @@
+45a1aa8 kixup-backend: task2 - restrict live admission and make ride transitions atomic
+79be06a worked on mobile application changes
+28a1564 worked on mobile application changes
+01a1e2f worked on mobile application changes
+25fe269 worked on mobile application changes
