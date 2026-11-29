@@ -63,7 +63,14 @@ function decodeJwtExpMs(token: string): number | null {
 @Injectable()
 @WebSocketGateway({
   namespace: "/live",
-  cors: { origin: true, credentials: true },
+  cors: {
+    origin: (origin, callback) => {
+      const allowed = (process.env.CORS_ORIGIN || "http://localhost:5173,http://localhost:5174,http://localhost:8081")
+        .split(",").map(value => value.trim());
+      callback(null, !origin || allowed.includes(origin));
+    },
+    credentials: true,
+  },
 })
 export class LiveGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
@@ -145,7 +152,7 @@ export class LiveGateway implements OnGatewayConnection, OnGatewayDisconnect {
       }
       meta.revalidateInterval = setInterval(() => {
         void this.ensureSessionValid(client, meta);
-      }, 15_000);
+      }, 5_000);
       meta.revalidateInterval.unref?.();
     } catch {
       client.disconnect(true);
@@ -182,6 +189,12 @@ export class LiveGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private async ensureSessionValid(client: Socket, meta: SocketMeta) {
     try {
       await this.authService.identity(`Bearer ${meta.token}`);
+      for (const packId of meta.packIds) {
+        if (!(await this.hasLiveParticipation(meta.userId, packId))) {
+          await this.revokeSocketAll(client, "live_access_revoked");
+          return false;
+        }
+      }
       return true;
     } catch {
       await this.revokeSocketAll(client, "session_expired");
@@ -257,7 +270,7 @@ export class LiveGateway implements OnGatewayConnection, OnGatewayDisconnect {
         join public.ride_participants rp
           on rp.ride_id = r.id and rp.user_id = ${userId}::uuid
         where r.id = ${packId}::uuid
-          and r.status in ('upcoming', 'ongoing')
+          and r.status = 'ongoing'
           and rp.rsvp_status = 'going'
           and rp.live_active = true
         limit 1
@@ -490,7 +503,7 @@ export class LiveGateway implements OnGatewayConnection, OnGatewayDisconnect {
         left join public.ride_participants rp
           on rp.ride_id = r.id and rp.user_id = ${meta.userId}::uuid
         where r.id = ${packId}::uuid
-          and r.status in ('upcoming', 'ongoing')
+          and r.status = 'ongoing'
         limit 1
       `,
     );
@@ -510,8 +523,7 @@ export class LiveGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
 
     const isCaptain =
-      row.captainId === meta.userId ||
-      (row.rsvpStatus === "going" && row.formationRole === "Road Captain");
+      row.captainId === meta.userId && row.liveActive === true && row.rsvpStatus === "going";
     const isSweep =
       row.rsvpStatus === "going" &&
       row.liveActive === true &&

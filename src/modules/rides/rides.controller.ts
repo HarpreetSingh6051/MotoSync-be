@@ -78,9 +78,13 @@ export class UpdateRideDto {
   @Max(200)
   maxRiders?: number;
 
+}
+
+export class JoinRideDto {
   @IsOptional()
-  @IsIn(["upcoming", "completed", "cancelled"])
-  status?: "upcoming" | "completed" | "cancelled";
+  @IsString()
+  @MaxLength(256)
+  inviteCode?: string;
 }
 
 export class RsvpRideDto {
@@ -362,37 +366,10 @@ export class RidesController {
     if (dto.title !== undefined) patch.title = dto.title.trim();
     if (dto.meetupLabel !== undefined) patch.meetup_label = dto.meetupLabel.trim();
     if (dto.maxRiders !== undefined) patch.max_riders = dto.maxRiders;
-    if (dto.status !== undefined) patch.status = dto.status;
     if (dto.startTime !== undefined) {
       const ts = Date.parse(dto.startTime);
       if (!Number.isFinite(ts)) throw new BadRequestException("Invalid startTime");
       patch.start_time = new Date(ts).toISOString();
-    }
-
-    if (dto.status === "cancelled" || dto.status === "completed") {
-      const updatedCount = await this.riderDb.$executeRaw`
-        update public.rides
-        set status = ${dto.status}, updated_at = now()
-        where id = ${id}::uuid
-          and captain_id = ${userId}::uuid
-          and status in ('upcoming', 'ongoing')
-      `;
-      if (!updatedCount) {
-        throw new ConflictException("Ride cannot be transitioned from its current state.");
-      }
-      await this.riderDb.$executeRaw`
-        update public.ride_participants
-        set live_active = false
-        where ride_id = ${id}::uuid
-      `;
-      await this.liveGateway.revokePackAccess(id);
-      const { data: updatedRide } = await this.db
-        .getAdminClient()
-        .from("rides")
-        .select("id,title,meetup_label,start_time,max_riders,status")
-        .eq("id", id)
-        .single();
-      return updatedRide;
     }
 
     const { data, error } = await this.db
@@ -405,6 +382,34 @@ export class RidesController {
 
     if (error) throw error;
     return data;
+  }
+
+  @Post(":id/end")
+  async endRide(@Headers("authorization") auth: string, @Param("id", ParseUUIDPipe) id: string) {
+    return this.finishRide(auth, id, "completed");
+  }
+
+  @Post(":id/cancel")
+  async cancelRide(@Headers("authorization") auth: string, @Param("id", ParseUUIDPipe) id: string) {
+    return this.finishRide(auth, id, "cancelled");
+  }
+
+  private async finishRide(auth: string, id: string, status: "completed" | "cancelled") {
+    const session = await this.authService.identity(auth);
+    await this.riderDb.$transaction(async (tx) => {
+      const changed = await tx.$executeRaw`
+        update public.rides set status = ${status}, updated_at = now()
+        where id = ${id}::uuid and captain_id = ${session.accountId}::uuid
+          and (status = 'ongoing' or (status = 'upcoming' and ${status} = 'cancelled'))
+      `;
+      if (!changed) throw new ConflictException("Ride transition is not allowed.");
+      await tx.$executeRaw`
+        update public.ride_participants set live_active = false, last_coords = null
+        where ride_id = ${id}::uuid
+      `;
+    });
+    await this.liveGateway.revokePackAccess(id);
+    return { ok: true, id, status };
   }
 
   @Post(":id/start")
@@ -428,7 +433,8 @@ export class RidesController {
       throw new ForbiddenException("Only the road captain can start this ride.");
     }
 
-    const transitioned = await this.riderDb.$executeRaw`
+    await this.riderDb.$transaction(async (tx) => {
+    const transitioned = await tx.$executeRaw`
       update public.rides
       set status = 'ongoing', updated_at = now()
       where id = ${id}::uuid
@@ -439,7 +445,7 @@ export class RidesController {
       throw new ConflictException("Ride must be upcoming to start.");
     }
 
-    await this.riderDb.$executeRaw`
+    await tx.$executeRaw`
       insert into public.ride_participants (
         ride_id,
         user_id,
@@ -463,6 +469,8 @@ export class RidesController {
           live_joined_at = now(),
           updated_at = now()
     `;
+
+    });
 
     return { ok: true, id, status: "ongoing" };
   }
@@ -514,7 +522,7 @@ export class RidesController {
     );
 
     if (error) throw error;
-    if (dto.status === "out") {
+    if (dto.status === "out" || dto.status === "maybe") {
       await this.liveGateway.revokePackAccess(id, userId);
     }
     return { ok: true, id, rsvpStatus: dto.status };
@@ -669,7 +677,7 @@ export class RidesController {
   async join(
     @Headers("authorization") auth: string,
     @Param("id", ParseUUIDPipe) id: string,
-    @Body() body?: { inviteCode?: string },
+    @Body() body: JoinRideDto,
   ) {
     const session = await this.authService.identity(auth);
     const userId = session.accountId;
@@ -710,7 +718,7 @@ export class RidesController {
         and rp.ride_id = ${id}::uuid
         and rp.user_id = ${userId}::uuid
         and rp.rsvp_status = 'going'
-        and r.status in ('upcoming', 'ongoing')
+        and r.status = 'ongoing'
     `;
     if (!updated) {
       throw new ForbiddenException(

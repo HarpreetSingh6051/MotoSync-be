@@ -94,6 +94,51 @@ describe("Batch 1B production process acceptance", () => {
   });
   afterAll(async () => { await db?.$disconnect(); });
 
+  it("rejects forged join fields and terminal status edits through production validation", async () => {
+    const captain = await seedUser(randomUUID(), "Owner", randomUUID() + "@example.test");
+    const server = await bootRealApp();
+    const rideId = randomUUID();
+    await db.$executeRawUnsafe("insert into public.rides(id,captain_id,title,route_summary,distance_label,start_time,meetup_label,status) values ($1::uuid,$2::uuid,'Finished','Loop','0 km',now(),'Gate','completed')", rideId, captain.id);
+    for (const [path, method, body] of [
+      [`rides/${rideId}`, "PATCH", { status: "upcoming" }],
+      [`rides/${rideId}/join`, "POST", { userId: randomUUID(), role: "Road Captain" }],
+      ["packs/join", "POST", { code: "invalid", userId: randomUUID() }],
+    ] as const) {
+      const response = await fetch(`${server.base}/${path}`, {
+        method, headers: { authorization: `Bearer ${captain.token}`, "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+    }
+    const rows = await db.$queryRawUnsafe<{status: string}[]>("select status from public.rides where id=$1::uuid", rideId);
+    expect(rows[0].status).toBe("completed");
+  });
+
+  it("denies guest ride, expense and garage writes with real authentication", async () => {
+    const guest = await seedUser(randomUUID(), "Guest", null, true);
+    const server = await bootRealApp();
+    for (const [path, method] of [["rides", "POST"], ["expenses", "POST"], ["garage/bikes", "POST"], [`garage/bikes/${randomUUID()}`, "PATCH"]]) {
+      const response = await fetch(`${server.base}/${path}`, {
+        method, headers: { authorization: `Bearer ${guest.token}`, "content-type": "application/json" }, body: "{}",
+      });
+      expect(response.status).toBe(403);
+    }
+  });
+
+  it("removes passive sockets on two processes after database session revocation", async () => {
+    const rider = await seedUser(randomUUID(), "Passive", randomUUID() + "@example.test");
+    const servers = await Promise.all([bootRealApp(), bootRealApp()]);
+    const sockets = servers.map(server => connect(`${server.origin}/live`, {
+      auth: { token: rider.token }, transports: ["websocket"],
+    }));
+    await Promise.all(sockets.map(socket => new Promise<void>(resolve => socket.once("connect", () => resolve()))));
+    const disconnected = sockets.map(socket => new Promise<void>(resolve => socket.once("disconnect", () => resolve())));
+    const started = Date.now();
+    await db.$executeRawUnsafe("delete from rider_auth.sessions where id=$1::uuid", rider.sid);
+    await Promise.all(disconnected);
+    expect(Date.now() - started).toBeLessThanOrEqual(15000);
+    expect(sockets.every(socket => !socket.connected)).toBe(true);
+  });
+
   it("verifies real LiveGateway wiring in AppModule and invite redemption across full server restart", async () => {
     const captain = await seedUser(captainId, "Captain", "cap@motosync.app");
     const riderA = await seedUser(riderAId, "Rider A", "a@motosync.app");
@@ -334,15 +379,15 @@ describe("Batch 1B production process acceptance", () => {
 
     // Ending/cancelling the ride revokes & disconnects sockA2 and capSock
     const revokedPromise = new Promise<any>((r) => sockA2.on("access_revoked", r));
-    const cancelRes = await fetch(`${s1.base}/rides/${rideId}`, {
-      method: "PATCH",
+    const cancelRes = await fetch(`${s1.base}/rides/${rideId}/cancel`, {
+      method: "POST",
       headers: {
         authorization: `Bearer ${captain.token}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ status: "cancelled" }),
+      body: JSON.stringify({}),
     });
-    expect(cancelRes.status).toBe(200);
+    expect(cancelRes.status).toBe(201);
     await revokedPromise;
     await new Promise((r) => setTimeout(r, 100));
     expect(sockA2.connected).toBe(false);

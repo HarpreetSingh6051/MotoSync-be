@@ -258,8 +258,7 @@ export class InviteService {
       if (
         requireInviteOrPublic &&
         ride.visibility !== "public" &&
-        !inviteId &&
-        !existing
+        !inviteId
       ) {
         throw new BadRequestException({
           code: "invite_required",

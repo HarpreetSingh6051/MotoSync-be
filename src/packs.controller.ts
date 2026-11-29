@@ -201,6 +201,9 @@ export class PacksController {
       throw new NotFoundException("Pack not found");
     }
 
+    if (ride.status !== "ongoing") {
+      throw new ForbiddenException("Ride must be ongoing to view live coordinates.");
+    }
     const [participantRows, hazardRows] = await Promise.all([
       this.reads.list(
         userId,
